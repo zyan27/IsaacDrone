@@ -64,6 +64,9 @@ def main():
     # Checkpoints from before thrust/body-rate control commanded motors directly.
     cfg.control_mode = ck.get("control_mode", "motors")
     cfg.obs_history = ck.get("obs_history", cfg.obs_history)
+    cfg.target_motion = ck.get("target_motion", "hover")
+    cfg.sweep_amplitude_m = ck.get("sweep_amplitude_m", cfg.sweep_amplitude_m)
+    cfg.sweep_frequency_hz = ck.get("sweep_frequency_hz", cfg.sweep_frequency_hz)
     if args.net_dropout is not None:
         cfg.tof_net_dropout_range = (args.net_dropout, args.net_dropout)
     cfg.scenario = args.scenario

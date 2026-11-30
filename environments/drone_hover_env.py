@@ -195,6 +195,7 @@ class DroneHoverEnvCfg(DirectRLEnvCfg):
     flow_cam_pos_b = (0.114, -0.004, 0.011)  # m, Pi camera position from the CAD (nose)
     flow_rate_hz_range = (13.0, 17.0)      # 15 Hz camera -> Pi flow
     flow_latency_s_range = (0.06, 0.12)    # exposure + Pi processing + transport
+    flow_invalid_s = 0.30    # exposure + Pi processing + transport
     flow_max_rate = 2.0                    # rad/s image speed (|v|/h) trackable at 15 fps
     flow_rot_residual = 0.05               # fraction of body rate left after gyro de-rotation
 
@@ -218,9 +219,11 @@ class DroneHoverEnvCfg(DirectRLEnvCfg):
     scene_clutter_half_xy = (0.1, 0.5)
     scene_clutter_half_z = (0.2, 1.0)
     scene_clutter_reach = 2.5              # how far outside the keep-in box they can be
-    # Hover task in random scenes: hold the SPAWN position at a random target height
-    # (given to the policy as an input). fixed_net keeps the old centre @ hover_height.
+    # Hover task in random scenes: hold the SPAWN position at a random target height.
     target_height_range = (0.6, 1.5)
+    target_motion = "hover"       # "sweep" follows a slow body-left/right sinusoid
+    sweep_amplitude_m = 0.25
+    sweep_frequency_hz = 0.1
 
     # Prop prims to spin for visuals. Missing prims just disable the effect.
     prop_visual_paths = (
@@ -252,18 +255,18 @@ class DroneHoverEnvCfg(DirectRLEnvCfg):
     spawn_ang_vel_range = 0.5
 
     # ---- Reward weights ------------------------------------------------------
-    # Computed in the env from ground-truth state (privileged); the policy itself
-    # only sees the observation vector.
+    # Hover uses ground-truth state. Sweep position/velocity tracking uses the
+    # flow-based odometry estimate; height and safety terms still use simulator state.
     rew_alive = 1.0
     rew_z = 2.0
     rew_xy = 1.0
-    rew_lin_vel = 0.10
+    rew_lin_vel = 0.10           # speed penalty (hover) / target-velocity tracking (sweep)
     rew_ang_vel = 0.05
     rew_action = 0.02          # magnitude of body-rate commands
     rew_action_rate = 0.05     # change in command between steps (smooth = deployable)
     rew_net = 2.0
     rew_crash = 10.0
-    rew_hvel = 0.0             # extra penalty on horizontal speed (calm drift damping)
+    rew_hvel = 0.0             # extra horizontal speed/tracking weight
     rew_tilt = 0.0             # penalty on tilt^2 (rad^2): stay near level, far from flips
     reward_preset = "v1"       # see REWARD_PRESETS / apply_reward_preset
 
@@ -273,16 +276,21 @@ class DroneHoverEnvCfg(DirectRLEnvCfg):
         if parent is not None:
             parent()
         S = len(self.tof_sensors)
+        motion_features = 4 if self.target_motion == "sweep" else 0
+        if self.target_motion not in ("hover", "sweep"):
+            raise ValueError(f"target_motion must be 'hover' or 'sweep', not {self.target_motion!r}")
         if self.obs_mode == "onboard":
-            self.observation_space = (17 + S) * self.obs_history
+            self.observation_space = (17 + S + motion_features) * self.obs_history
         elif self.obs_mode == "privileged":
-            self.observation_space = 16 + S
+            self.observation_space = 16 + S + (2 if self.target_motion == "sweep" else 0)
         else:
             raise ValueError(f"obs_mode must be 'onboard' or 'privileged', not {self.obs_mode!r}")
         # critic: pos - target(3), velocity(3), quat(4), body rates(3), true ToF(S),
         # net-dropout prob(1), motor thrust scales(4), keep-in box(3), scenario
         # one-hot(len(SCENARIOS)), ghost prob(1), flow dropout prob(1)
         self.state_space = 18 + S + 3 + len(SCENARIOS) + 2
+        if self.target_motion == "sweep":
+            self.state_space += 2
 
 
 @configclass
@@ -311,11 +319,10 @@ class DroneHoverEnvCfgDD24(DroneHoverEnvCfg):
 
 
 # Reward variants (train_rl_hover.py --reward). "v1" = the original weights.
-# "calm": the fine-tune showed v1 rates "drift less, crash more" as an improvement:
-# crashes were cheap (10) next to the immediate position reward, and nothing
-# discouraged the aggressive, saturating control that turns a short link freeze into
-# a crash. calm makes losing the drone expensive, damps drift through horizontal
-# velocity instead of chasing position, and rewards smooth, near-level flight.
+# "calm": crashes were cheap (10) next to the immediate position reward, and nothing
+# discouraged aggressive control. calm makes termination expensive, adds horizontal
+# speed damping for hover / stronger velocity tracking for sweeps, and rewards smooth,
+# near-level flight.
 # Use it with --gamma 0.995 (look ~4 s ahead instead of ~2 s).
 REWARD_PRESETS = {
     "v1": {},
@@ -409,8 +416,15 @@ class DroneHoverEnv(DirectRLEnv):
         self._down_idx = names.index("down") if "down" in names else None
         self._scene = empty_scenes(N, self.cfg.scene_clutter_max, self.device)
         self._target = self._target_local.repeat(N, 1)      # per-env hover target
+        self._flow_odom_xy = torch.zeros(N, 2, device=self.device)
+        self._flow_velocity_ref = torch.zeros(N, 2, device=self.device)
+        self._trajectory_origin = torch.zeros(N, 2, device=self.device)
+        self._trajectory_forward = torch.zeros(N, 2, device=self.device)
+        self._trajectory_left = torch.zeros(N, 2, device=self.device)
+        self._sweep_goal_xy = torch.zeros(N, 2, device=self.device)
+        self._sweep_velocity_xy = torch.zeros(N, 2, device=self.device)
         # Observation history for "onboard" mode.
-        self._frame_dim = 17 + S
+        self._frame_dim = 17 + S + (4 if self.cfg.target_motion == "sweep" else 0)
         self._hist = torch.zeros(N, self.cfg.obs_history, self._frame_dim, device=self.device)
         self._hist_fill = torch.ones(N, dtype=torch.bool, device=self.device)
         self._half_xy = torch.tensor(
@@ -470,7 +484,8 @@ class DroneHoverEnv(DirectRLEnv):
             cfg.func(f"{env_prim}/Net/strand_{i}", cfg, translation=pos)
         target = sim_utils.SphereCfg(
             radius=0.03, visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.9, 0.1, 0.1)))
-        target.func(f"{env_prim}/Net/hover_target", target, translation=(0.0, 0.0, self.cfg.hover_height))
+        self._target_visual_path = f"{env_prim}/Net/hover_target"
+        target.func(self._target_visual_path, target, translation=(0.0, 0.0, self.cfg.hover_height))
 
     # ---------------------------------------------------------------- actions
     def _pre_physics_step(self, actions: torch.Tensor):
@@ -612,27 +627,79 @@ class DroneHoverEnv(DirectRLEnv):
             & (torch.rand_like(h_true) >= self._flow_drop_p)
         return torch.cat([torch.where(valid, v, torch.zeros_like(v)), valid.float()], dim=-1)
 
+    def _update_sweep_target(self):
+        if self.cfg.target_motion != "sweep":
+            return
+        dt = self.cfg.sim.dt * self.cfg.decimation
+        elapsed = self.episode_length_buf * dt
+        omega = 2.0 * math.pi * self.cfg.sweep_frequency_hz
+        phase = omega * elapsed
+        offset = self.cfg.sweep_amplitude_m * torch.sin(phase)
+        speed = self.cfg.sweep_amplitude_m * omega * torch.cos(phase)
+        self._sweep_goal_xy.zero_()
+        self._sweep_goal_xy[:, 1] = offset
+        self._sweep_velocity_xy.zero_()
+        self._sweep_velocity_xy[:, 1] = speed
+        self._target[:, 0:2] = (
+            self._trajectory_origin + self._trajectory_left * offset[:, None]
+        )
+        if self.cfg.show_net:
+            prim = self.sim.stage.GetPrimAtPath(self._target_visual_path)
+            if prim.IsValid():
+                target_pos = self._target[0].detach().cpu().tolist()
+                UsdGeom.XformCommonAPI(prim).SetTranslate(tuple(target_pos))
+
+    def _advance_flow_odometry(self, flow: torch.Tensor):
+        valid = flow[:, 2] > 0.5
+        velocity_b = torch.cat([flow[:, :2], torch.zeros_like(flow[:, :1])], dim=-1)
+        velocity_w = quat_rotate(self.drone.data.root_quat_w, velocity_b)[:, :2]
+        forward_v = (velocity_w * self._trajectory_forward).sum(dim=-1)
+        left_v = (velocity_w * self._trajectory_left).sum(dim=-1)
+        velocity_ref = torch.stack([forward_v, left_v], dim=-1)
+        self._flow_velocity_ref = torch.where(valid[:, None], velocity_ref, 0.0)
+        self._flow_odom_xy += self._flow_velocity_ref * (
+            self.cfg.sim.dt * self.cfg.decimation
+        )
+
     # ------------------------------------------------------------ observations
     def _get_observations(self):
+        self._update_sweep_target()
         pos = self._local_pos()
         data = self.drone.data
         tof_m, tof_true = self._tof_readings(pos)
         mx = self.cfg.tof_max_range
+        dt = self.cfg.sim.dt * self.cfg.decimation
+        flow_h = None
+        flow_now = None
+        if self.cfg.target_motion == "sweep":
+            flow_now = self._optical_flow(tof_m, tof_true)
+            flow_h = self._flow_s(flow_now, dt)
+            stale_flow = self._flow_s.age > self.cfg.flow_invalid_s
+            flow_h = torch.where(stale_flow[:, None], torch.zeros_like(flow_h), flow_h)
+            self._advance_flow_odometry(flow_h)
 
         # Accelerometer without reset spikes (see accel_clip / imu_settle_steps).
         settle = (self.episode_length_buf < self.cfg.imu_settle_steps)[:, None]
         lin_acc = torch.where(settle, -data.projected_gravity_b * 9.81, self.imu.data.lin_acc_b)
 
         if self.cfg.obs_mode == "privileged":
-            policy = torch.cat([
+            policy_parts = [
                 lin_acc.clamp(-self.cfg.accel_clip, self.cfg.accel_clip),
                 self._target[:, 2:3] - pos[:, 2:3],
                 data.root_quat_w,
                 data.root_lin_vel_w,
                 self.imu.data.ang_vel_b,
-                self._target[:, 0:2] - pos[:, 0:2],
-                tof_m / mx,
-            ], dim=-1)
+            ]
+            if self.cfg.target_motion == "sweep":
+                policy_parts.extend([
+                    self._sweep_goal_xy - self._flow_odom_xy,
+                ])
+            else:
+                policy_parts.append(self._target[:, 0:2] - pos[:, 0:2])
+            policy_parts.append(tof_m / mx)
+            if self.cfg.target_motion == "sweep":
+                policy_parts.append(self._sweep_velocity_xy)
+            policy = torch.cat(policy_parts, dim=-1)
         else:
             # What the flight controller actually has, with realistic errors.
             accel = (lin_acc + self._accel_bias
@@ -650,15 +717,22 @@ class DroneHoverEnv(DirectRLEnv):
                 prev_cmd = self._cmd
             else:
                 prev_cmd = (self.actions - self.hover_motor) / self.hover_motor
-            flow = self._optical_flow(tof_m, tof_true)
             # Each topic at its own rate / latency (latest message, like the ROS node).
-            dt = self.cfg.sim.dt * self.cfg.decimation
             imu = self._imu_s(torch.cat([accel, gyro, grav], dim=-1), dt)
             tof_h = self._tof_s(tof_m / mx, dt)
-            flow_h = self._flow_s(flow, dt)
-            frame = torch.cat([imu, tof_h, prev_cmd, flow_h, self._target[:, 2:3]], dim=-1)
+            if flow_h is None:
+                flow_now = self._optical_flow(tof_m, tof_true)
+                flow_h = self._flow_s(flow_now, dt)
+            frame_parts = [imu, tof_h, prev_cmd, flow_h, self._target[:, 2:3]]
+            if self.cfg.target_motion == "sweep":
+                frame_parts.extend([
+                    self._sweep_goal_xy - self._flow_odom_xy,
+                    self._sweep_velocity_xy,
+                ])
+            frame = torch.cat(frame_parts, dim=-1)
             # For tools/flight_log.py (references only, no copies): what the policy saw.
-            self._dbg = {"frame": frame, "tof_meas": tof_m, "tof_true": tof_true, "flow_now": flow}
+            self._dbg = {"frame": frame, "tof_meas": tof_m, "tof_true": tof_true,
+                         "flow_now": flow_now}
 
             self._hist = torch.cat([self._hist[:, 1:], frame[:, None]], dim=1)
             fill = self._hist_fill
@@ -681,13 +755,30 @@ class DroneHoverEnv(DirectRLEnv):
             self._tof_ghost_p,
             self._flow_drop_p,
         ], dim=-1)
+        if self.cfg.target_motion == "sweep":
+            critic = torch.cat([critic, self._sweep_velocity_xy], dim=-1)
         return {"policy": policy, "critic": critic}
 
     # ----------------------------------------------------------------- reward
     def _get_rewards(self):
+        self._update_sweep_target()
         pos = self._local_pos()
         data = self.drone.data
         err = pos - self._target
+        if self.cfg.target_motion == "sweep":
+            xy_penalty = torch.linalg.norm(self._flow_odom_xy - self._sweep_goal_xy, dim=-1)
+            velocity_error = self._flow_velocity_ref - self._sweep_velocity_xy
+            velocity_penalty = (
+                (self.cfg.rew_lin_vel + self.cfg.rew_hvel)
+                * torch.linalg.norm(velocity_error, dim=-1)
+                + self.cfg.rew_lin_vel * data.root_lin_vel_w[:, 2].abs()
+            )
+        else:
+            xy_penalty = torch.linalg.norm(err[:, 0:2], dim=-1)
+            velocity_penalty = (
+                self.cfg.rew_lin_vel * torch.linalg.norm(data.root_lin_vel_w, dim=-1)
+                + self.cfg.rew_hvel * torch.linalg.norm(data.root_lin_vel_w[:, 0:2], dim=-1)
+            )
 
         # Soft "don't go near the net" term: 0 far away, ramps to 1 at the hard margin.
         dist = self._dist_to_net(pos)
@@ -701,9 +792,8 @@ class DroneHoverEnv(DirectRLEnv):
         reward = (
             self.cfg.rew_alive
             - self.cfg.rew_z * err[:, 2].abs()
-            - self.cfg.rew_xy * torch.linalg.norm(err[:, 0:2], dim=-1)
-            - self.cfg.rew_lin_vel * torch.linalg.norm(data.root_lin_vel_w, dim=-1)
-            - self.cfg.rew_hvel * torch.linalg.norm(data.root_lin_vel_w[:, 0:2], dim=-1)
+            - self.cfg.rew_xy * xy_penalty
+            - velocity_penalty
             - self.cfg.rew_tilt * tilt ** 2
             - self.cfg.rew_ang_vel * torch.linalg.norm(data.root_ang_vel_b, dim=-1)
             - self._action_penalty()
@@ -762,6 +852,15 @@ class DroneHoverEnv(DirectRLEnv):
         local = torch.cat([xy, z[:, None]], dim=-1)
         th_hi = torch.minimum(torch.full((n,), c.target_height_range[1], device=dev), scene["keep_h"] - 0.8)
         th = c.target_height_range[0] + torch.rand(n, device=dev) * (th_hi - c.target_height_range[0]).clamp(min=0.0)
+        if c.target_motion == "sweep":
+            # Keep the whole lateral path inside the safety margin.
+            safe_half = (scene["keep_half"] - (
+                c.net_margin + c.net_warn_band + 0.2 + c.sweep_amplitude_m
+            )).clamp(min=0.1)
+            xy_rand = (torch.rand(n, 2, device=dev) * 2 - 1) * safe_half
+            xy = torch.where(fixed[:, None], (torch.rand(n, 2, device=dev) * 2 - 1)
+                             * safe_half, xy_rand)
+            local[:, :2] = xy
         target = torch.cat([xy, th[:, None]], dim=-1)
         target[fixed] = self._target_local
         self._target[env_ids] = target
@@ -775,6 +874,25 @@ class DroneHoverEnv(DirectRLEnv):
         self.drone.write_root_pose_to_sim(root_state[:, 0:7], env_ids)
         self.drone.write_root_velocity_to_sim(root_state[:, 7:13], env_ids)
         self.drone.reset(env_ids)
+        self._flow_odom_xy[env_ids] = 0.0
+        self._flow_velocity_ref[env_ids] = 0.0
+        self._trajectory_origin[env_ids] = local[:, :2]
+        body_forward = quat_rotate(
+            root_state[:, 3:7],
+            torch.tensor([1.0, 0.0, 0.0], device=dev).expand(n, 3),
+        )[:, :2]
+        body_left = quat_rotate(
+            root_state[:, 3:7],
+            torch.tensor([0.0, 1.0, 0.0], device=dev).expand(n, 3),
+        )[:, :2]
+        self._trajectory_forward[env_ids] = body_forward / torch.linalg.norm(
+            body_forward, dim=-1, keepdim=True
+        ).clamp(min=1e-6)
+        self._trajectory_left[env_ids] = body_left / torch.linalg.norm(
+            body_left, dim=-1, keepdim=True
+        ).clamp(min=1e-6)
+        self._sweep_goal_xy[env_ids] = 0.0
+        self._sweep_velocity_xy[env_ids] = 0.0
         self.actions[env_ids] = self.hover_motor if hasattr(self, "hover_motor") else 0.0
 
         # New random sensor/motor imperfections for this episode.

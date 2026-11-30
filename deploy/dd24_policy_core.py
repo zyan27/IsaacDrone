@@ -1,7 +1,7 @@
 """DD24 policy core: everything the MAVROS node does except ROS (numpy only, testable).
 
-Rebuilds the policy's 176 inputs exactly as environments/drone_hover_env.py does
-(see deploy/INTERFACE.md), runs the exported actor, maps its output to a PX4
+Rebuilds the policy's hover or sweep inputs exactly as environments/drone_hover_env.py
+does (see deploy/INTERFACE.md), runs the exported actor, maps its output to a PX4
 thrust + body-rate setpoint, and decides whether it is safe to send.
 
 All times are seconds on ONE clock (the node's), taken when messages ARRIVE.
@@ -19,6 +19,9 @@ FRAME_NAMES = (["accel_x", "accel_y", "accel_z", "gyro_x", "gyro_y", "gyro_z", "
                + [f"tof_{n}" for n in ("down", "up", "front", "left", "right")]
                + ["prev_thrust", "prev_roll_rate", "prev_pitch_rate", "prev_yaw_rate",
                   "flow_vx", "flow_vy", "flow_valid", "target_height"])
+SWEEP_FRAME_NAMES = FRAME_NAMES + [
+    "target_error_forward", "target_error_left", "target_velocity_forward", "target_velocity_left",
+]
 
 # Values sensor drivers use for "nothing measured". The Duckietown VL53L1X driver
 # publishes 999 when nothing is in range (seen on the top ToF facing the ceiling).
@@ -40,7 +43,7 @@ class Policy:
         return np.clip((obs - self.mean) / self.std, -self.clip, self.clip)
 
     def __call__(self, obs: np.ndarray) -> np.ndarray:
-        """Raw 176 inputs -> action in [0, 1]^4 (same as training's clamp)."""
+        """Raw policy inputs -> action in [0, 1]^4 (same as training's clamp)."""
         h = self.normalise(obs)
         for i in range(2):
             h = self.W[i] @ h + self.b[i]
@@ -143,8 +146,12 @@ class Core:
         m = policy.meta
         self.p, self.m = policy, m
         self.target_height = float(target_height)
+        self.target_motion = m.get("target_motion", "hover")
+        self.sweep_amplitude_m = float(m.get("sweep_amplitude_m", 0.25))
+        self.sweep_frequency_hz = float(m.get("sweep_frequency_hz", 0.1))
+        self.frame_names = SWEEP_FRAME_NAMES if self.target_motion == "sweep" else FRAME_NAMES
         self.flow_cfg = flow_cfg or FlowCfg(height_range=tuple(m["flow_height_range"]), max_rate=m["flow_max_rate"])
-        self.safety = safety or SafetyCfg()
+        self.safety = safety or SafetyCfg(flow_invalid_s=float(m.get("flow_invalid_s", 0.30)))
         self.tof_names = list(m["tof_names"])
         self.tof_min, self.tof_max = m["tof_min_range"], m["tof_max_range"]
         self.max_rates = np.array(m["ctbr_max_rates"])
@@ -156,6 +163,11 @@ class Core:
         self.flow = None                    # (t, vx, vy, valid)
         self.active = False
         self.disabled = set()               # ToFs switched off (e.g. view blocked): always "no target"
+        self.sweep_start_t = None
+        self.sweep_last_t = None
+        self.sweep_odom = np.zeros(2)
+        self.sweep_forward = None
+        self.sweep_left = None
 
     # ---- message inputs
     def on_imu(self, t, accel, gyro, quat_xyzw):
@@ -179,6 +191,52 @@ class Core:
         h = None if h is None or h >= self.tof_max else h
         self.flow = (t,) + flow_velocity(msg, h, self.flow_cfg)
 
+    @staticmethod
+    def _rotate_body_to_world(q_xyzw, v_body):
+        x, y, z, w = q_xyzw
+        q = np.array([x, y, z], dtype=float)
+        n = math.sqrt(float(np.dot(q, q) + w * w)) or 1.0
+        q, w = q / n, w / n
+        t = 2.0 * np.cross(q, v_body)
+        return v_body + w * t + np.cross(q, t)
+
+    def _start_sweep(self, t, q_xyzw):
+        forward = self._rotate_body_to_world(q_xyzw, np.array([1.0, 0.0, 0.0]))[:2]
+        left = self._rotate_body_to_world(q_xyzw, np.array([0.0, 1.0, 0.0]))[:2]
+        self.sweep_forward = forward / (np.linalg.norm(forward) or 1.0)
+        self.sweep_left = left / (np.linalg.norm(left) or 1.0)
+        self.sweep_odom[:] = 0.0
+        self.sweep_start_t = t
+        self.sweep_last_t = t
+
+    def _update_sweep_odometry(self, t):
+        if self.target_motion != "sweep":
+            return
+        if self.sweep_start_t is None:
+            self._start_sweep(t, self.imu[3])
+        dt = max(0.0, min(t - self.sweep_last_t, 2.0 / self.m["policy_hz"]))
+        self.sweep_last_t = t
+        if self.flow is None or t - self.flow[0] > self.safety.flow_invalid_s:
+            return
+        _, vx, vy, valid = self.flow
+        if not valid:
+            return
+        velocity_w = self._rotate_body_to_world(
+            self.imu[3], np.array([vx, vy, 0.0], dtype=float)
+        )[:2]
+        self.sweep_odom[0] += float(np.dot(velocity_w, self.sweep_forward)) * dt
+        self.sweep_odom[1] += float(np.dot(velocity_w, self.sweep_left)) * dt
+
+    def _sweep_features(self, t):
+        elapsed = max(0.0, t - self.sweep_start_t)
+        omega = 2.0 * math.pi * self.sweep_frequency_hz
+        phase = omega * elapsed
+        target_offset = self.sweep_amplitude_m * math.sin(phase)
+        target_speed = self.sweep_amplitude_m * omega * math.cos(phase)
+        target_error = np.array([-self.sweep_odom[0], target_offset - self.sweep_odom[1]])
+        target_velocity = np.array([0.0, target_speed])
+        return np.concatenate([target_error, target_velocity])
+
     # ---- one 50 Hz tick
     def neutral(self):
         return float(np.clip(self.m["ctbr_thrust_center"] * self.safety.thrust_gain, 0, 1)), np.zeros(3)
@@ -195,7 +253,12 @@ class Core:
             flow = (0.0, 0.0, 0.0)
         else:
             flow = self.flow[1:]
-        return np.concatenate([acc, gyro, g, tofs, self.cmd, flow, [self.target_height]]).astype(np.float64)
+        frame = np.concatenate([acc, gyro, g, tofs, self.cmd, flow, [self.target_height]])
+        if self.target_motion == "sweep":
+            if self.sweep_start_t is None:
+                self._start_sweep(t, self.imu[3])
+            frame = np.concatenate([frame, self._sweep_features(t)])
+        return frame.astype(np.float64)
 
     def tick(self, t, active: bool) -> Tick:
         s = self.safety
@@ -231,11 +294,14 @@ class Core:
             self.cmd = np.zeros(4)
             self.hist.clear()
             self.active = True
+            if self.target_motion == "sweep":
+                self._start_sweep(t, self.imu[3])
         if age_imu > s.imu_neutral_s or age_down > s.tof_down_neutral_s:
             self.cmd = np.zeros(4)
             thr, rates = self.neutral()
             return Tick("NEUTRAL", f"stale: IMU {age_imu * 1e3:.0f} ms, down ToF {age_down * 1e3:.0f} ms",
                         self.cmd.copy(), thr, rates, warnings=warn)
+        self._update_sweep_odometry(t)
         frame = self.build_frame(t)
         if not self.hist:
             for _ in range(self.H):
@@ -256,4 +322,5 @@ class Core:
         H, F = self.H, len(frame)
         sl = slice((H - 1) * F, H * F)
         z = (frame - self.p.mean[sl]) / self.p.std[sl]
-        return [(FRAME_NAMES[i], float(frame[i]), float(z[i])) for i in np.argsort(-np.abs(z)) if abs(z[i]) > z_lim]
+        return [(self.frame_names[i], float(frame[i]), float(z[i]))
+                for i in np.argsort(-np.abs(z)) if abs(z[i]) > z_lim]

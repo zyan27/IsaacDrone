@@ -8,8 +8,9 @@ through **MAVROS** in PX4 OFFBOARD mode.
 The policy uses **only onboard sensors**: IMU, five ToF range sensors and
 Pi-camera optical flow. Its output is a collective thrust + body-rate setpoint
 (`/mavros/setpoint_raw/attitude`), so PX4's own rate controller still flies the
-motors. It hovers at a set height (0.6–1.5 m) and holds the spot it started at,
-inside a safety net, a room or open space.
+motors. The checked-in flight policy hovers at a set height (0.6–1.5 m); new
+training runs default to tracking a slow left-right target at that height, inside
+a safety net, a room or open space.
 
 Fork of [dpallick/IsaacDrone](https://github.com/dpallick/IsaacDrone) (original Crazyflie hover env).
 
@@ -115,16 +116,24 @@ scripts already do).
   Under it, `environments/px4_ctbr.py` simulates PX4's rate PID (default
   `MC_*RATE` gains), quad-X allocation from the param file, motor lag and a
   thrust curve, at 200 Hz.
-* **Observation** (`--obs_mode onboard`, default): 8 frames × 22 values = 176:
+* **Observation** (`--obs_mode onboard`, default): stationary hover uses 8 frames ×
+  22 values = 176; sweep uses 26 values/frame = 208:
   IMU accel + gyro, gravity direction, 5 ToFs, previous command, flow velocity
-  + valid flag, target height. Each sensor arrives at its real rate and latency.
+  + valid flag, target height, and (for sweep) flow-odometry target error and
+  desired target velocity. Each sensor arrives at its real rate and latency.
   Exact layout: `deploy/INTERFACE.md`.
 * **Domain randomisation, every episode:** rate-PID gains, motor time constant
   (0.02–0.05 s), thrust-curve shape, ±10 % per-motor thrust, sensor noise, rates
   and dropouts, link freezes. Scenes are drawn from `environments/scenes.py`:
   net, net in a room, furnished room, open hall, clutter, ghost ToF returns.
-* **Reward presets:** `--reward v1` (original) or `--reward calm` (bigger crash
-  penalty, plus horizontal-speed, tilt and smoothness terms; use with `--gamma 0.995`).
+* **Target motion:** new training runs default to `--target_motion sweep`: a
+  0.25 m-amplitude, 0.1 Hz sinusoid along the drone's body-left axis at episode
+  start, centered on its initial horizontal position. Height stays fixed during
+  each episode. `--target_motion hover` keeps the original stationary target.
+* **Reward presets:** `--reward v1` (original weights) or `--reward calm` (bigger
+  termination penalty, plus velocity-tracking, tilt and smoothness terms; use
+  with `--gamma 0.995`). In sweep mode, horizontal position error uses flow-based
+  odometry and the velocity term tracks the target's desired velocity.
 * **Tests:** `eval.json` (training mix), `eval_net70.json` (ToFs miss the net
   70 % of the time), `eval_fixednet.json` (3×3 m net), `--lag` (worst-case links).
 

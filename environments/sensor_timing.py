@@ -35,6 +35,7 @@ class HeldSensor:
         self.stall_rate = torch.zeros(n, device=device)      # stalls per second
         self.stall_dur = (0.1, 0.4)                          # s
         self.stall_left = torch.zeros(n, device=device)      # s remaining
+        self.age = torch.zeros(n, device=device)             # s since last delivered sample
         self.fill = torch.ones(n, dtype=torch.bool, device=device)
 
     def reset(self, ids, rate_hz, latency_steps, drop_p=None, stall_rate=None):
@@ -45,13 +46,14 @@ class HeldSensor:
         self.drop_p[ids] = 0.0 if drop_p is None else drop_p
         self.stall_rate[ids] = 0.0 if stall_rate is None else stall_rate
         self.stall_left[ids] = 0.0
+        self.age[ids] = 0.0
         self.fill[ids] = True
 
     def __call__(self, raw: torch.Tensor, dt: float) -> torch.Tensor:
         """Advance one policy step with this step's true value; return what the
         receiver has now."""
-        if bool(self.fill.any()):          # fresh episode: pretend it's been steady
-            f = self.fill
+        f = self.fill.clone()
+        if bool(f.any()):                  # fresh episode: pretend it's been steady
             self.buf[f] = raw[f][:, None].expand(-1, self.L, -1)
             self.hold[f] = raw[f]
             self.fill[f] = False
@@ -74,4 +76,6 @@ class HeldSensor:
 
         deliver = fresh & ~stalled & ~dropped
         self.hold = torch.where(deliver[:, None], delayed, self.hold)
+        self.age = torch.where(deliver, torch.zeros_like(self.age), self.age + dt)
+        self.age = torch.where(f, torch.zeros_like(self.age), self.age)
         return self.hold.clone()

@@ -50,6 +50,9 @@ def main():
         env_cfg.obs_mode = _ck.get("obs_mode", "privileged")
         env_cfg.obs_history = _ck.get("obs_history", env_cfg.obs_history)
         env_cfg.control_mode = _ck.get("control_mode", "motors")
+        env_cfg.target_motion = _ck.get("target_motion", "hover")
+        env_cfg.sweep_amplitude_m = _ck.get("sweep_amplitude_m", env_cfg.sweep_amplitude_m)
+        env_cfg.sweep_frequency_hz = _ck.get("sweep_frequency_hz", env_cfg.sweep_frequency_hz)
     env_cfg.__post_init__()
 
     env = DroneHoverEnv(

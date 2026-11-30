@@ -54,6 +54,9 @@ parser.add_argument("--init_from", type=str, default=None,
 parser.add_argument("--scenario", default="random",
                     choices=["random", "net_only", "net_in_room", "room", "open", "fixed_net"],
                     help="Scenes to train in (random = mix of nets, rooms, open halls)")
+parser.add_argument("--target_motion", choices=["hover", "sweep"], default=None,
+                    help="hover = hold position; sweep = track a slow body-left/right sinusoid "
+                         "(default: resume mode, otherwise sweep)")
 parser.add_argument("--control_mode", choices=["ctbr", "motors"], default="ctbr",
                     help="ctbr = thrust + body rates through a simulated PX4 (deployable via MAVROS)")
 parser.add_argument("--obs_mode", choices=["onboard", "privileged"], default="onboard",
@@ -97,11 +100,36 @@ def main():
     random.seed(args.seed)
     torch.manual_seed(args.seed)
     os.makedirs(args.run_dir, exist_ok=True)
+    latest_path = os.path.join(args.run_dir, "latest.pt")
+    resume_ck = None
+    if args.resume and os.path.isfile(latest_path):
+        resume_ck = torch.load(latest_path, map_location="cpu", weights_only=False)
+        saved_motion = resume_ck.get("target_motion", "hover")
+        if args.target_motion is not None and args.target_motion != saved_motion:
+            raise SystemExit(
+                f"cannot resume {saved_motion!r} checkpoint as {args.target_motion!r}; "
+                "use a new run directory to change target motion"
+            )
+        args.target_motion = saved_motion
+        del resume_ck
+    elif args.init_from and os.path.isfile(args.init_from):
+        init_ck = torch.load(args.init_from, map_location="cpu", weights_only=False)
+        saved_motion = init_ck.get("target_motion", "hover")
+        if args.target_motion is not None and args.target_motion != saved_motion:
+            raise SystemExit(
+                f"cannot fine-tune {saved_motion!r} checkpoint as {args.target_motion!r}; "
+                "the policy input layouts differ"
+            )
+        args.target_motion = saved_motion
+        del init_ck
+    if args.target_motion is None:
+        args.target_motion = "sweep"
 
     env_cfg = DroneHoverEnvCfgDD24() if args.airframe == "dd24" else DroneHoverEnvCfg()
     env_cfg.scene.num_envs = args.num_envs
     env_cfg.seed = args.seed
     env_cfg.obs_mode = args.obs_mode
+    env_cfg.target_motion = args.target_motion
     from environments.drone_hover_env import apply_reward_preset
     apply_reward_preset(env_cfg, args.reward)
     print(f"reward preset {args.reward}: crash {env_cfg.rew_crash} hvel {env_cfg.rew_hvel} "
@@ -127,8 +155,9 @@ def main():
     actor_norm = RunningNorm(obs_dim).to(device)
     # Accelerometer inputs (first 3 of each 22-number frame): their normalisation spread
     # is logged, a healthy value is a few m/s^2 (reset spikes once pushed it to 19-87).
-    acc_idx = ([k * 22 + j for k in range(env_cfg.obs_history) for j in range(3)]
-               if args.obs_mode == "onboard" and obs_dim == 22 * env_cfg.obs_history else [])
+    frame_dim = 17 + len(env_cfg.tof_sensors) + (4 if args.target_motion == "sweep" else 0)
+    acc_idx = ([k * frame_dim + j for k in range(env_cfg.obs_history) for j in range(3)]
+               if args.obs_mode == "onboard" and obs_dim == frame_dim * env_cfg.obs_history else [])
     acc_std = lambda: actor_norm.var[acc_idx].sqrt().mean().item()  # noqa: E731
     critic_norm = RunningNorm(critic_dim).to(device)
 
@@ -167,6 +196,10 @@ def main():
             "obs_mode": args.obs_mode,
             "obs_history": env_cfg.obs_history,
             "scenario": args.scenario,
+            "target_motion": args.target_motion,
+            "sweep_amplitude_m": env_cfg.sweep_amplitude_m,
+            "sweep_frequency_hz": env_cfg.sweep_frequency_hz,
+            "flow_invalid_s": env_cfg.flow_invalid_s,
             "control_mode": args.control_mode,
             "ctbr_thrust_center": env_cfg.ctbr_thrust_center,
             "accel_clip": getattr(env_cfg, "accel_clip", None),
@@ -187,7 +220,6 @@ def main():
         torch.save(obj, tmp)
         os.replace(tmp, path)   # never leaves a half-written checkpoint if the job is killed
 
-    latest_path = os.path.join(args.run_dir, "latest.pt")
     best_path = os.path.join(args.run_dir, "best.pt")
     csv_path = os.path.join(args.run_dir, "progress.csv")
     done_path = os.path.join(args.run_dir, "DONE")

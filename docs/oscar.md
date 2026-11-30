@@ -195,11 +195,15 @@ motor lag and thrust curve. Policy rate 50 Hz.
 
 **Inputs** (exact layout: `deploy/INTERFACE.md`), each at the rate the node gets it:
 IMU + attitude (~50 Hz), 5 ToFs (20 Hz), Pi-camera optical flow (15 Hz, 60-120 ms
-latency), last command, target height; 8 steps of history (176 numbers).
+latency), last command, target height; 8 steps of history (176 numbers for hover,
+208 for the moving-target task).
 
 **Scenes** re-drawn every episode (`environments/scenes.py`): net alone, net inside
-a room, room with furniture, open hall, plus clutter and ghost ToF returns. The
-drone holds the spot it started at, at a random target height.
+a room, room with furniture, open hall, plus clutter and ghost ToF returns. New
+training runs use a 0.25 m-amplitude, 0.1 Hz sinusoidal target along the body-left
+axis at episode start, centered on the initial position. The target height remains
+fixed within an episode. Pass `--target_motion hover` for the previous stationary
+task.
 
 Each run is tested three ways: `eval.json` (training mix, per-scenario breakdown),
 `eval_net70.json` (ToFs miss the net 70% of the time) and `eval_fixednet.json`.

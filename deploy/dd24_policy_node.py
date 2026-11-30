@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""DD24 policy node (ROS 2 Jazzy): runs the trained hover policy through MAVROS.
+"""DD24 policy node (ROS 2 Jazzy): runs the trained policy through MAVROS.
 
     python3 dd24_policy_node.py --ros-args -p policy:=/root/dd24/policy.npz -p dry_run:=true
 
@@ -10,7 +10,7 @@ dry_run:=false: streams setpoints to /mavros/setpoint_raw/attitude:
   * OFFBOARD+armed     -> the policy (history restarts at the switch, like an episode);
   * IMU/down-ToF late  -> calm setpoint; very late, tilt > limit or too high -> STOP
     sending (PX4's offboard-loss failsafe, COM_OF_LOSS_T, takes over).
-Debug topics: ~/frame (22 newest inputs), ~/command (thrust, 3 rates, mode code).
+Debug topics: ~/frame (newest input frame), ~/command (thrust, 3 rates, mode code).
 """
 import math
 import time
@@ -44,10 +44,12 @@ class DD24PolicyNode(Node):
                        use_gyro_fields=bool(P("flow_use_gyro_fields", True).value),
                        sign_x=float(P("flow_sign_x", 1.0).value), sign_y=float(P("flow_sign_y", 1.0).value),
                        swap_xy=bool(P("flow_swap_xy", False).value))
-        safety = SafetyCfg(max_tilt_deg=float(P("max_tilt_deg", 60.0).value),
+        policy = Policy(policy_path)
+        safety = SafetyCfg(flow_invalid_s=float(policy.meta.get("flow_invalid_s", 0.30)),
+                           max_tilt_deg=float(P("max_tilt_deg", 60.0).value),
                            max_height_m=float(P("max_height_m", 2.2).value),
                            thrust_gain=float(P("thrust_gain", 1.0).value))
-        self.core = Core(Policy(policy_path), float(P("target_height", 0.8).value), flow, safety)
+        self.core = Core(policy, float(P("target_height", 0.8).value), flow, safety)
         flow.height_range, flow.max_rate = tuple(self.core.m["flow_height_range"]), self.core.m["flow_max_rate"]
         self.log_period = 1.0 / float(P("log_hz", 2.0).value)
         rate = float(P("rate_hz", self.core.m["policy_hz"]).value)

@@ -10,9 +10,12 @@ publish its output the same way. Source of truth: `environments/drone_hover_env.
   interpolation, no filtering). Training reproduces this: IMU ~50 Hz, ToF 20 Hz,
   flow 15 Hz with 60-120 ms latency, values repeated between updates.
 
-## Input: 8 stacked frames x 22 numbers = 176
-Frames are oldest first (`obs[0:22]` = 7 ticks ago, `obs[154:176]` = now). On the
-first tick, fill all 8 with the first frame.
+## Input
+
+Stationary-hover checkpoints use **8 stacked frames x 22 numbers = 176**.
+Left-right sweep checkpoints use **8 x 26 = 208**. Frames are oldest first; on the
+first tick, fill all 8 with the first frame. The first 22 values in each frame are
+the same in both modes.
 
 | idx | value | source | scaling |
 |---|---|---|---|
@@ -28,15 +31,23 @@ first tick, fill all 8 with the first frame.
 | 18-19 | flow velocity x, y (FLU body) | Pi flow: flow rate x down-ToF height, gyro de-rotated | m/s; **0 when invalid** |
 | 20 | flow valid | Pi flow quality / height in range | 1.0 or 0.0 |
 | 21 | target height | operator setting | metres above the floor (trained 0.6-1.5) |
+| 22-23 | target error: forward, left | integrated flow odometry vs. the sinusoidal goal | metres, in the body frame at episode start |
+| 24-25 | target velocity: forward, left | sinusoidal reference | m/s, in the body frame at episode start |
 
 ToF positions/directions are in `environments/dd24_params.py` (`DD24_TOF_SENSORS`).
+Values 22-25 appear only in sweep checkpoints. The reference is
+`left = 0.25 * sin(2*pi*0.1*t)` metres, centered at the estimated start position;
+height stays constant during the episode. Position is estimated by integrating
+flow velocity after rotating it into the episode-start frame. This estimate drifts
+and freezes when flow is invalid or no flow message has arrived for 0.30 s; target
+error is not a camera measurement.
 
 ## Normalisation (inside the checkpoint)
-Before the actor, every one of the 176 inputs is normalised with statistics saved
+Before the actor, every input is normalised with statistics saved
 in the checkpoint (`ck["obs_norm"]`, frozen after training):
 `x_n = clamp((x - mean) / max(sqrt(var), 0.01), -10, 10)`.
-Build the raw vector exactly as above; `controllers/obs_norm.load_obs_norm(ck, 176, device)`
-returns the function to apply. Never re-estimate these on the drone.
+Build the raw vector exactly as above and use the checkpoint's `obs_dim` when
+loading normalization. Never re-estimate these on the drone.
 
 ## Output: 4 numbers -> `mavros_msgs/AttitudeTarget` on `/mavros/setpoint_raw/attitude`
 The actor outputs s, clamped to [0,1]^4 (linear output in new checkpoints, sigmoid in old ones). Then a = 2s - 1 and:

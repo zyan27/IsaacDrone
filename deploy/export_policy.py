@@ -37,6 +37,10 @@ def main(ckpt, out):
         "actor_out": ck.get("actor_out", "sigmoid"),
         "obs_dim": int(ck["obs_dim"]),
         "obs_history": int(ck["obs_history"]),
+        "target_motion": ck.get("target_motion", "hover"),
+        "sweep_amplitude_m": float(ck.get("sweep_amplitude_m", 0.25)),
+        "sweep_frequency_hz": float(ck.get("sweep_frequency_hz", 0.1)),
+        "flow_invalid_s": float(ck.get("flow_invalid_s", 0.30)),
         "policy_hz": float(ck.get("policy_hz", 50.0)),
         "ctbr_thrust_center": float(ck["ctbr_thrust_center"]),
         "ctbr_thrust_span": float(ck["ctbr_thrust_span"]),
@@ -50,8 +54,13 @@ def main(ckpt, out):
         "norm_clip": 10.0,
         "accel_clip": ck.get("accel_clip"),     # None for policies trained before the IMU fix
     }
-    if meta["obs_dim"] != 22 * meta["obs_history"]:
-        raise SystemExit(f"obs_dim {meta['obs_dim']} != 22 x {meta['obs_history']}: unexpected input layout")
+    frame_dim = 22 + (4 if meta["target_motion"] == "sweep" else 0)
+    if meta["target_motion"] not in ("hover", "sweep"):
+        raise SystemExit(f"unsupported target motion {meta['target_motion']!r}")
+    if meta["obs_dim"] != frame_dim * meta["obs_history"]:
+        raise SystemExit(
+            f"obs_dim {meta['obs_dim']} != {frame_dim} x {meta['obs_history']}: unexpected input layout"
+        )
     arr["meta_json"] = np.array(json.dumps(meta))
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     np.savez(out, **arr)
