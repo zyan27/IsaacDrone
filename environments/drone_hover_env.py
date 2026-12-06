@@ -213,7 +213,9 @@ class DroneHoverEnvCfg(DirectRLEnvCfg):
     flow_height_range = (0.08, 4.0)        # m; outside this the sensor reports invalid
     flow_cam_pos_b = (0.114, -0.004, 0.011)  # m, Pi camera position from the CAD (nose)
     flow_rate_hz_range = (8.0, 16.0)       # 15 Hz camera -> Pi flow (11-15 Hz measured, 7-10 in some logs)
-    flow_latency_s_range = (0.06, 0.12)    # exposure + Pi processing + transport
+    # Measured on the drone: flow often ~250 ms old (camera exposure + Pi processing +
+    # transport); flow vs IMU rotation lines up at 0.12-0.30 s delay in the flight logs.
+    flow_latency_s_range = (0.12, 0.35)
     flow_max_rate = 2.0                    # rad/s image speed (|v|/h) trackable at 15 fps
     # Fraction of body rate left after de-rotation, drawn per episode. The flow
     # message's own gyro fields barely track the IMU (flight logs); the node now
@@ -432,7 +434,7 @@ class DroneHoverEnv(DirectRLEnv):
         assert self.cfg.tof_sensors[0][0] == "down", "tof_sensors[0] must be the down ToF (own topic rate)"
         self._tof_s = HeldSensor(N, 1, 6, self.device)
         self._tof_side_s = HeldSensor(N, S - 1, 6, self.device) if S > 1 else None
-        self._flow_s = HeldSensor(N, 3, 8, self.device)
+        self._flow_s = HeldSensor(N, 3, 20, self.device)   # up to 20 policy steps (400 ms) of delay
         # Command link to PX4: what PX4 actually flies (delayed / dropped / stalled).
         self._cmd_link = HeldSensor(N, 4, 3, self.device)
         self._cmd_px4 = torch.zeros(N, 4, device=self.device)
