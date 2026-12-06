@@ -37,9 +37,11 @@ else:
     if max(kl) > 0.08:
         problems.append(f"KL spiked to {max(kl):.3f}")
     acc = rows[-1].get("acc_std") or ""
-    if acc and float(acc) > 10.0:
-        problems.append(f"accelerometer normalisation spread {float(acc):.1f} m/s^2 (> 10): reset spikes are "
-                        "still getting into the IMU input")
+    # Mean std over the 3 axes. A correct IMU gives ~0.1 on x/y and a few m/s^2 on z
+    # (mean ~1-2); the lazy-update bug gave ~1 / 1 / 9.6 (mean ~3.9).
+    if acc and float(acc) > 3.0:
+        problems.append(f"accelerometer normalisation spread {float(acc):.1f} m/s^2 (> 3): IMU input is wrong "
+                        "(reset spikes, or lazy sensor updates scaling it by the decimation)")
     print(f"second half of smoke run: lr {min(lr):.1e}..{max(lr):.1e}, kl {min(kl):.4f}..{max(kl):.4f}, "
           f"reward {rew[0]:.3f} -> {rew[-1]:.3f}, accelerometer spread {rows[-1].get('acc_std') or 'n/a'} m/s^2")
 

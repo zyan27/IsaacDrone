@@ -59,6 +59,25 @@ current: every item is a place where the real drone differs from training.
   logs the accelerometer normalisation spread (`acc_std` in progress.csv, healthy: a
   few m/s^2) and `oscar/check_smoke.py` refuses to launch a long run above 10.
 
+* **Accelerometer scaled by the decimation (why the first real flight failed).**
+  Isaac Lab updates sensors lazily by default: the IMU was only recomputed when the env
+  read it, once per policy step (4 physics steps), but Isaac Lab v2.2.1 divides the
+  velocity change by ONE physics dt. Trained reading = 4 x thrust/m (body z) + 3 g x
+  gravity direction, instead of the real specific force (thrust/m along body z only).
+  So in training body x/y read ~29 m/s^2 per unit of tilt (a 5 deg roll -> -2.6 m/s^2 on y),
+  and vertical acceleration changes were 4x too big. Evidence in `policy.npz` (iter 675):
+  accel std x/y 1.03 (a correct IMU gives ~0.08), z 9.6 (just under the old limit of 10).
+  The policy uses this as its tilt sensor: at 5 deg tilt it commands ~1.2 rad/s back to
+  level with the trained accelerometer and ~0.05 rad/s with a real one. Closed loop
+  (`tools/check_accel_closed_loop.py`, same airframe + PX4 rate loop, ideal sensors):
+  both exported policies hover 20/20 with the trained accelerometer and crash 0/20 within
+  ~3-4 s with a real one. This is also why the stand-in simulator oscillated, and why
+  bench dry runs looked fine (a drone held still DOES show gravity on its accelerometer).
+  FIXED (needs a retrain; `policy.npz` and `policy_1116_A_s1.npz` must not fly):
+  `lazy_sensor_update=False` in the scene config; `check_smoke.py` now stops above 3.
+  Before flying a new export, run `python3 tools/check_accel_closed_loop.py deploy deploy/policy.npz`:
+  the "real" row must survive too.
+
 ## Hardware / setup
 
 * ToFs re-plugged to the Duckietown standard multiplexer channels: bottom CHL0

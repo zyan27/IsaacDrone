@@ -92,6 +92,13 @@ class DroneHoverEnvCfg(DirectRLEnvCfg):
         num_envs=1,
         env_spacing=2.5,
         replicate_physics=True,
+        # Update the IMU every physics step. With Isaac Lab's default lazy updates it is
+        # only recomputed when read (once per policy step = 4 physics steps), but it
+        # still divides the velocity change by ONE physics dt: the dynamic acceleration
+        # comes out 4x too large and body x/y read ~3 g x tilt, which a real quad's
+        # accelerometer never shows. Policies trained that way used it as their tilt
+        # sensor and crash with a real IMU (deploy/NOTES.md, tools/check_accel_closed_loop.py).
+        lazy_sensor_update=False,
     )
     terrain = TerrainImporterCfg(
         prim_path="/World/ground",
