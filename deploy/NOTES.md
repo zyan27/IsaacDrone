@@ -94,6 +94,7 @@ is below the hover throttle (0.49); flights 7-8 (thrust gain ~1.25) got airborne
 | IMU gaps median 20-28 ms, p95 43-55 ms | 40-60 Hz, 0-5 % dropped | 33-52 Hz, 0-15 % dropped |
 | Down ToF 26-29 Hz; up/front/left/right ToFs 5 Hz (gaps to 450 ms) | all 18-22 Hz | down 24-32 Hz, others 4-6 Hz (separate HeldSensor) |
 | Flow 11-15 Hz (7-10 Hz in some logs), gaps to 270 ms | 13-17 Hz, 0-15 % dropped | 8-16 Hz, 0-30 % dropped |
+| Flow latency often ~250 ms (team measurement; flow vs IMU rotation lines up at 0.12-0.30 s) | 60-120 ms (buffer capped at 160 ms) | 120-350 ms, buffer 400 ms |
 | Flow gyro fields barely follow the IMU (corr <= 0.3) | 5 % leftover rotation | node de-rotates with the IMU gyro (`flow_derotate:=imu`); training leftover 0-30 % |
 | PX4 rate tracking 0.5-0.9x setpoint (small inputs) | gains x0.8-1.2 | x0.5-1.3 |
 | Every policy flight armed in OFFBOARD on the floor | always spawned 0.3-1.2 m up | 30 % ground starts, motors idle, 1.5 s takeoff grace, PX4 integrators held while landed |
