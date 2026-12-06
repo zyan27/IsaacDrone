@@ -78,6 +78,33 @@ current: every item is a place where the real drone differs from training.
   Before flying a new export, run `python3 tools/check_accel_closed_loop.py deploy deploy/policy.npz`:
   the "real" row must survive too.
 
+## Retrain for the real drone (from the Dec 2-5 flight logs)
+
+Logs: Dec 2 policy flights 6-9 (iter 675, recordings/*.csv + node logs) and the Dec 4-5
+OFFBOARD system-ID flights (logs/sysid_*.csv). Two independent failures on Dec 2:
+flight 9 (no thrust gain) never got above 19 cm because the policy's max command (0.47)
+is below the hover throttle (0.49); flights 7-8 (thrust gain ~1.25) got airborne, tilted
+20 deg in 0.5 s and tumbled (4-5 rad/s, 50-60 deg): the accelerometer bug above.
+`tools/check_accel_closed_loop.py` reproduces both (never took off 10/10; crash 10/10).
+
+| Measured on DD24 | Was in training | Now |
+|---|---|---|
+| Hover throttle 0.47-0.50 (8 flights) -> 4.9-5.5 N/motor, k 0.2-0.47 | 10.8 N, thrust centre 0.27 +-0.20 | 5.2 N, centre 0.49 +-0.25, motor spread 0.85-1.10 |
+| Accel noise 0.6-1.3 m/s^2 x/y, 0.4-0.8 z in hover; offsets to 0.25-0.5 | 0.05 noise, 0.10 offset | per-episode noise x/y 0.4-1.4, z 0.3-0.9; offset 0.30 |
+| IMU gaps median 20-28 ms, p95 43-55 ms | 40-60 Hz, 0-5 % dropped | 33-52 Hz, 0-15 % dropped |
+| Down ToF 26-29 Hz; up/front/left/right ToFs 5 Hz (gaps to 450 ms) | all 18-22 Hz | down 24-32 Hz, others 4-6 Hz (separate HeldSensor) |
+| Flow 11-15 Hz (7-10 Hz in some logs), gaps to 270 ms | 13-17 Hz, 0-15 % dropped | 8-16 Hz, 0-30 % dropped |
+| Flow gyro fields barely follow the IMU (corr <= 0.3) | 5 % leftover rotation | node de-rotates with the IMU gyro (`flow_derotate:=imu`); training leftover 0-30 % |
+| PX4 rate tracking 0.5-0.9x setpoint (small inputs) | gains x0.8-1.2 | x0.5-1.3 |
+| Every policy flight armed in OFFBOARD on the floor | always spawned 0.3-1.2 m up | 30 % ground starts, motors idle, 1.5 s takeoff grace, PX4 integrators held while landed |
+| Exploration noise grew to log_std +2.4 (seed 1) | unbounded | `--max_log_std -0.5` |
+
+Gate before flying any new export (all of them):
+`python3 tools/check_accel_closed_loop.py deploy deploy/policy.npz` (defaults = the real
+drone: 5.2 N, gain 1.0, accel noise 1.0) and the same with `--start ground`: "real" row
+>= 19/20 in both. Policies exported before this change (centre 0.27) cannot hover this
+drone at thrust gain 1.0.
+
 ## Hardware / setup
 
 * ToFs re-plugged to the Duckietown standard multiplexer channels: bottom CHL0

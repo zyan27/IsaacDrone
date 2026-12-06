@@ -41,7 +41,7 @@ class DD24PolicyNode(Node):
                       "front": P("tof_front", "front").value, "left": P("tof_left", "left").value,
                       "right": P("tof_right", "right").value}
         flow = FlowCfg(quality_min=int(P("flow_quality_min", 1).value),
-                       use_gyro_fields=bool(P("flow_use_gyro_fields", True).value),
+                       derotate=str(P("flow_derotate", "imu").value),
                        sign_x=float(P("flow_sign_x", 1.0).value), sign_y=float(P("flow_sign_y", 1.0).value),
                        swap_xy=bool(P("flow_swap_xy", False).value))
         safety = SafetyCfg(max_tilt_deg=float(P("max_tilt_deg", 60.0).value),
@@ -74,7 +74,9 @@ class DD24PolicyNode(Node):
         m = self.core.m
         self.get_logger().info(
             f"policy {policy_path} (iter {m['train_iter']}), {rate:.0f} Hz, target height "
-            f"{self.core.target_height:.2f} m, DRY RUN={self.dry_run}"
+            f"{self.core.target_height:.2f} m, thrust centre {m['ctbr_thrust_center']:.2f} "
+            f"+-{m['ctbr_thrust_span']:.2f} x gain {self.core.safety.thrust_gain:.2f}, "
+            f"flow derotate={self.core.flow_cfg.derotate}, DRY RUN={self.dry_run}"
             + ("  -> nothing is sent to PX4" if self.dry_run else "  -> SENDING SETPOINTS"))
 
     def now(self):

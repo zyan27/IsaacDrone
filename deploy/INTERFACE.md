@@ -40,7 +40,7 @@ returns the function to apply. Never re-estimate these on the drone.
 
 ## Output: 4 numbers -> `mavros_msgs/AttitudeTarget` on `/mavros/setpoint_raw/attitude`
 The actor outputs s, clamped to [0,1]^4 (linear output in new checkpoints, sigmoid in old ones). Then a = 2s - 1 and:
-* `thrust` = clamp(0.27 + 0.20 * a0, 0, 1)   (`ctbr_thrust_center`, `ctbr_thrust_span`)
+* `thrust` = clamp(0.49 + 0.25 * a0, 0, 1)   (`ctbr_thrust_center`, `ctbr_thrust_span`)
 * `body_rate.x, .y, .z` = a1 * 2.5, a2 * 2.5, a3 * 1.5 rad/s (FLU; MAVROS converts to FRD)
 * `type_mask` = IGNORE_ATTITUDE (128): rates + thrust only
 

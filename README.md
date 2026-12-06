@@ -111,7 +111,7 @@ scripts already do).
 ## What the policy is trained on
 
 * **Action** (`--control_mode ctbr`, default): normalised collective thrust
-  `0.27 ± 0.20` + body rates (±2.5 rad/s roll/pitch, ±1.5 rad/s yaw), FLU frame.
+  `0.49 ± 0.25` + body rates (±2.5 rad/s roll/pitch, ±1.5 rad/s yaw), FLU frame.
   Under it, `environments/px4_ctbr.py` simulates PX4's rate PID (default
   `MC_*RATE` gains), quad-X allocation from the param file, motor lag and a
   thrust curve, at 200 Hz.
@@ -140,7 +140,7 @@ the URDF builder all read it). After changing it, rebuild the URDF/USD
 | Arm length | 0.1133 m | CAD |
 | Inertia Ixx / Iyy / Izz | 3.59e-3 / 3.90e-3 / 6.11e-3 kg·m² | bifilar pendulum |
 | ToF positions / directions | `DD24_TOF_SENSORS` | CAD |
-| **Max thrust per motor** | **10.8 N** | **estimate: measure it (see checklist §1)** |
+| **Max thrust per motor** | **5.2 N** | **fitted to Dec 2–5 flight logs (hover throttle 0.49); confirm on a thrust stand** |
 | **Yaw coefficient** | **0.0125 m** | **estimate** |
 
 ## Flight controller

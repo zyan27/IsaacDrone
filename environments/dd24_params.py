@@ -39,10 +39,12 @@ class DD24Params:
     arm_length_m: float = 0.1133        # [SRC] CAD
 
     # --- Propulsion ------------------------------------------------------
-    # [TODO(measure)] Max thrust PER MOTOR at full throttle on a 4S pack.
-    # Get it from a thrust stand or the motor/prop manufacturer chart.
-    # DX2205 2300KV on 4S + 4040 is roughly ~1.0-1.2 kgf per motor.
-    max_thrust_per_motor_N: float = 10.8  # [EST] ~1.1 kgf * 9.81
+    # Max thrust PER MOTOR at full throttle. [FIT] from the Dec 2-5 flight logs:
+    # hover throttle 0.47-0.50 (median 0.49) over 8 flights, and thrust setpoint vs
+    # measured vertical acceleration in the sysid flights -> 4.9-5.5 N (best 5.4 N,
+    # k 0.2-0.47). The old 10.8 N estimate (DX2205 + 4040 on 4S, ~1.1 kgf) was about
+    # 2x too high; confirm the pack/props and replace with a thrust-stand sweep.
+    max_thrust_per_motor_N: float = 5.2  # [FIT] flight logs, see deploy/NOTES.md
     kv: float = 2300.0                   # [SRC] motor KV
     battery_cells: int = 4               # [SRC] 4S
     battery_nominal_V: float = 14.8      # [SRC]
@@ -121,7 +123,7 @@ if __name__ == "__main__":
     print(f"inertia Ixx Iyy Izz:   {p.Ixx:.3e} {p.Iyy:.3e} {p.Izz:.3e} kg m^2  [bifilar]")
     print(f"component lower bound: {p.component_mass_lower_bound_kg():.3f} kg")
     print(f"arm length:            {p.arm_length_m:.4f} m   [from CAD]")
-    print(f"max thrust/motor:      {p.max_thrust_per_motor_N:.2f} N   [EST - MEASURE THIS]")
+    print(f"max thrust/motor:      {p.max_thrust_per_motor_N:.2f} N   [FIT from flight logs - confirm on a thrust stand]")
     print(f"max total thrust:      {p.max_total_thrust_N:.2f} N")
     print(f"thrust-to-weight:      {p.thrust_to_weight:.2f}")
     print(f"flight controller:     {p.fc_firmware} on {p.fc_board}")

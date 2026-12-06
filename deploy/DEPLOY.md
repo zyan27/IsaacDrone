@@ -27,8 +27,10 @@ scp -r ~/IsaacDrone/deploy duckie@noducksgiven.local:~/
 * `COM_OF_LOSS_T` = 0.5 s: if setpoints stop for this long, PX4 leaves offboard.
 * The offboard-loss action (`COM_OBL_RC_ACT` on recent PX4): Position/Altitude hold or Land.
 * `MPC_THR_HOVER` (hover throttle): note the value. The policy's thrust is centred on
-  **0.27** and can command 0.07-0.47. If your real hover throttle is near 0.4 or
-  above, tell us before flying (option: `-p thrust_gain:=...`, or retrain).
+  **0.49** and can command 0.24-0.74 (the startup log prints the policy's own centre;
+  policies exported before Dec 2026 use 0.27, which can't hover this drone). If your
+  real hover throttle is outside 0.44-0.54, tell us before flying (option:
+  `-p thrust_gain:=...`, or retrain).
 * An RC switch that changes flight mode out of OFFBOARD. **This is your kill path.**
 
 ## 3. Bench test: dry run, PROPS OFF
@@ -38,7 +40,7 @@ ssh duckie@noducksgiven.local
 cd ~/deploy && bash run_on_drone.sh -p target_height:=0.8
 ```
 Nothing is sent to PX4 in dry run. Twice a second it prints e.g.
-`[RUN DRY] ... | ToF D0.80 U4.00 F1.20 L0.90 R4.00 | flow vx +0.00 vy +0.00 ok | tilt 0.0 deg | thrust 0.27 rates [...]`
+`[RUN DRY] ... | ToF D0.80 U4.00 F1.20 L0.90 R4.00 | flow vx +0.00 vy +0.00 ok | tilt 0.0 deg | thrust 0.49 rates [...]`
 
 Check, holding the drone by hand about 0.8 m above a textured floor:
 
@@ -70,7 +72,7 @@ Stop with Ctrl-C (if it hangs on shutdown, Ctrl-\).
 ## 4. First flights (props on, inside the net)
 
 1. Start the node for real: `bash run_on_drone.sh -p dry_run:=false -p target_height:=0.8`.
-   Until OFFBOARD it streams calm setpoints (zero rates, thrust 0.27) that PX4 ignores
+   Until OFFBOARD it streams calm setpoints (zero rates, centre thrust: 0.49; 0.27 for policies exported before Dec 2026) that PX4 ignores
    in other modes; the log says `WAIT`.
 2. Arm and take off **manually** in Altitude / Position mode to about the target height,
    away from the net, level and still.
@@ -92,7 +94,7 @@ position input, only flow velocity.
 | `target_height` | 0.8 | metres; trained 0.6-1.5 |
 | `flow_sign_x`, `flow_sign_y`, `flow_swap_xy` | 1, 1, false | from the bench flow check |
 | `flow_quality_min` | 1 | flow `quality` below this = invalid |
-| `flow_use_gyro_fields` | true | subtract `integrated_*gyro` (PX4 convention) |
+| `flow_derotate` | `imu` | remove rotation from flow: `imu` (IMU gyro, default), `fields` (`integrated_*gyro` from the message), `none` |
 | `max_tilt_deg`, `max_height_m` | 60, 2.2 | stop-sending limits |
 | `thrust_gain` | 1.0 | scales the thrust setpoint (only if hover throttle is far from training) |
 | `robot`, `tof_topic`, `tof_down/up/front/left/right` | noducksgiven, ... | ToF topics: `/{robot}/{name}_tof_driver_node/range` with driver names bottom/top/front/left/right |

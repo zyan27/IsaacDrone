@@ -66,11 +66,12 @@ def main():
     if args.lag:
         top = lambda r: (r[1], r[1])  # noqa: E731
         for name in ["imu_latency_s_range", "tof_latency_s_range", "flow_latency_s_range", "cmd_latency_s_range",
-                     "sensor_drop_prob_range", "imu_drop_prob_range", "cmd_drop_prob_range",
+                     "sensor_drop_prob_range", "flow_drop_prob_range", "imu_drop_prob_range", "cmd_drop_prob_range",
                      "sensor_stall_rate_range", "imu_stall_rate_range", "cmd_stall_rate_range"]:
             setattr(cfg, name, top(getattr(cfg, name)))
         cfg.tof_rate_hz_range = (cfg.tof_rate_hz_range[0],) * 2
         cfg.flow_rate_hz_range = (cfg.flow_rate_hz_range[0],) * 2
+        cfg.tof_side_rate_hz_range = (cfg.tof_side_rate_hz_range[0],) * 2
     cfg.__post_init__()
     if ck.get("obs_dim") != cfg.observation_space:
         raise SystemExit(

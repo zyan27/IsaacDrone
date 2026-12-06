@@ -12,17 +12,19 @@ How-to details for the drone side are in `deploy/DEPLOY.md`; this list is the
 
 ## 1. Thrust: does the real drone match what the policy was trained on?
 
-The policy sends **normalised** thrust centred on **0.27** (range 0.07–0.47).
-In training, hover needed a throttle of roughly **0.20–0.34**. That range comes
-from the assumed 10.8 N/motor, the randomised thrust curve (k = 0.2–0.6) and
-±10 % motor spread. If the real hover throttle is outside that range, the policy
-is flying a drone it has never seen.
+The policy sends **normalised** thrust centred on **0.49** (range 0.24–0.74).
+In training, hover needs a throttle of roughly **0.44–0.54** (up to 0.40–0.60 with
+the per-motor spread). That comes from 5.2 N/motor (fitted to the Dec 2–5 flight
+logs: hover throttle 0.47–0.50), the randomised thrust curve (k = 0.2–0.6) and
+−15/+10 % motor spread. Policies exported before this change are centred on 0.27
+and cannot hover this drone. If the real hover throttle is outside that range, the
+policy is flying a drone it has never seen.
 
 | ✓ | | Check | How | Pass if | Result |
 |---|---|---|---|---|---|
-| [ ] | 🔴 | **Hover throttle** | Manual hover in Stabilized/Altitude mode, ~0.8 m, full battery, the flight configuration (camera, cables). Read the hover throttle from the ULog (`vehicle_thrust_setpoint` / `actuator_motors`), or read `MPC_THR_HOVER` after PX4's hover-thrust estimator (`MPC_USE_HTE`) has run. | **0.22–0.32**: OK. 0.32–0.40: tell the team, consider `thrust_gain` or a retrain. **> 0.40: don't fly the RL policy**, retrain with the measured thrust. | |
+| [ ] | 🔴 | **Hover throttle** | Manual hover in Stabilized/Altitude mode, ~0.8 m, full battery, the flight configuration (camera, cables). Read the hover throttle from the ULog (`vehicle_thrust_setpoint` / `actuator_motors`), or read `MPC_THR_HOVER` after PX4's hover-thrust estimator (`MPC_USE_HTE`) has run. | **0.44–0.54**: OK. 0.40–0.44 or 0.54–0.60: tell the team, consider `thrust_gain`. **Outside 0.40–0.60: don't fly the RL policy**, retrain with the measured thrust. | |
 | [ ] | 🔴 | **Hover throttle at low battery** | Same, with the pack at ~3.6 V/cell. | Still inside the range above. If it isn't, only fly on fresh packs and note the cut-off voltage. | |
-| [ ] | 🔴 | **Max thrust per motor** | Thrust stand (or the motor clamped on a kitchen scale), full 4S pack, real 4040 props, throttle sweep 0→100 % in 10 % steps. | Compare with `max_thrust_per_motor_N` = **10.8 N (an estimate)**. If off by > 15 %, update `dd24_params.py` and retrain. | |
+| [ ] | 🔴 | **Max thrust per motor** | Thrust stand (or the motor clamped on a kitchen scale), full 4S pack, real 4040 props, throttle sweep 0→100 % in 10 % steps. | Compare with `max_thrust_per_motor_N` = **5.2 N (fitted to flight logs)**. If off by > 15 %, update `dd24_params.py` and retrain. | |
 | [ ] | 🟡 | **Thrust curve shape** | From the sweep: fit thrust/max = (1−k)·u + k·u². | k inside **0.2–0.6** (`thrust_curve_k_range`). PX4 has `THR_MDL_FAC = 0`, so it doesn't linearise. | |
 | [ ] | | Thrust-to-weight sanity | `python environments/dd24_params.py` after updating. | ~3–6 | |
 | [ ] | 🟡 | Motor time constant | Throttle step on the stand, or ESC RPM log: time to 63 %. | Inside **0.02–0.05 s** (`motor_tau_range`). | |
@@ -31,9 +33,9 @@ is flying a drone it has never seen.
 
 Quick reference: hover throttle the sim expects for a given real max thrust per motor:
 
-| max thrust / motor | 6 N | 7 N | 8 N | 9 N | **10.8 N (assumed)** | 12 N |
+| max thrust / motor | 4.5 N | 5.0 N | **5.2 N (fitted)** | 5.5 N | 6 N | 7 N |
 |---|---|---|---|---|---|---|
-| sim hover throttle | 0.39–0.49 | 0.34–0.44 | 0.30–0.40 | 0.27–0.37 | **0.22–0.32** | 0.20–0.29 |
+| sim hover throttle | 0.46–0.66 | 0.42–0.62 | **0.40–0.60** | 0.38–0.58 | 0.35–0.55 | 0.31–0.49 |
 
 ---
 

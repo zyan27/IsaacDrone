@@ -119,25 +119,33 @@ class DroneHoverEnvCfg(DirectRLEnvCfg):
     #   thrust = ctbr_thrust_center + a0 * ctbr_thrust_span  (normalised 0..1, PX4 style)
     #   body rates (FLU, rad/s) = a1..3 * ctbr_max_rates
     control_mode = "ctbr"
-    ctbr_thrust_center = 0.27
-    ctbr_thrust_span = 0.20
+    # Centre = the real hover throttle (0.47-0.50 in the flight logs). Span 0.25 ->
+    # commands 0.24-0.74, room to climb and correct at a thrust-to-weight of ~2.6.
+    ctbr_thrust_center = 0.49
+    ctbr_thrust_span = 0.25
     ctbr_max_rates = (2.5, 2.5, 1.5)
     # Per-episode mismatch between this PX4 model and the real one:
-    px4_gain_scale_range = (0.8, 1.2)     # rate P/I/D
+    # Real rate tracking reached 0.5-0.9x of the setpoint (sysid logs, small inputs).
+    px4_gain_scale_range = (0.5, 1.3)     # rate P/I/D
     px4_mix_scale_range = (0.75, 1.25)    # allocation / torque effectiveness
     motor_tau_range = (0.02, 0.05)        # s, ESC + motor spin-up
     thrust_curve_k_range = (0.2, 0.6)     # thrust = (1-k) u + k u^2 (THR_MDL_FAC = 0 on the drone)
 
     # ---- Sensor timing (what the MAVROS node actually receives) -------------------
-    imu_rate_hz_range = (40.0, 60.0)       # /mavros/imu/data
+    # Rates measured on the drone (sysid logs, Dec 2-5): IMU message gaps median
+    # 20-28 ms (p95 43-55 ms), down ToF 26-29 Hz, top/front/left/right ToFs 5 Hz
+    # (gaps up to 450 ms), flow 11-15 Hz (gaps up to 270 ms).
+    imu_rate_hz_range = (33.0, 52.0)       # /mavros/imu/data
     imu_latency_s_range = (0.0, 0.03)
-    tof_rate_hz_range = (18.0, 22.0)       # 20 Hz ToFs
+    tof_rate_hz_range = (24.0, 32.0)       # down ToF
+    tof_side_rate_hz_range = (4.0, 6.0)    # up / front / left / right ToFs
     tof_latency_s_range = (0.03, 0.06)
 
     # ---- Laggy links (per episode). Drops: P(an update is lost); stalls: rate of
     # 0.1-0.4 s freezes per second. Ranges start at 0, so calm episodes stay common.
-    sensor_drop_prob_range = (0.0, 0.15)   # ToF / flow updates lost
-    imu_drop_prob_range = (0.0, 0.05)      # /mavros/imu/data messages lost
+    sensor_drop_prob_range = (0.0, 0.15)   # ToF updates lost
+    flow_drop_prob_range = (0.0, 0.30)     # flow updates lost (p95 gap ~2x the median)
+    imu_drop_prob_range = (0.0, 0.15)      # /mavros/imu/data messages lost
     sensor_stall_rate_range = (0.0, 0.2)   # ToF / flow freezes per second
     imu_stall_rate_range = (0.0, 0.05)
     # Command link: node -> MAVROS -> serial -> PX4 (+ Pi compute time).
@@ -169,8 +177,12 @@ class DroneHoverEnvCfg(DirectRLEnvCfg):
     # fly whether the net shows up on the ToFs always, sometimes, or rarely.
     tof_net_dropout_range = (0.0, 0.7)
     tof_glitch_prob = 0.01                 # random "no target" on any ToF reading
-    accel_noise_std = 0.05                 # m/s^2, white noise per reading
-    accel_bias_range = 0.10                # m/s^2, constant offset per episode
+    # Prop vibration: the real accelerometer reads 0.6-1.3 m/s^2 std on x/y and
+    # 0.4-0.8 on z in hover (0.5-0.7 armed on the ground), with offsets up to
+    # ~0.25-0.5 m/s^2 (sysid logs). Noise level drawn per episode, per axis group.
+    accel_noise_xy_range = (0.4, 1.4)      # m/s^2 std, white noise per reading
+    accel_noise_z_range = (0.3, 0.9)
+    accel_bias_range = 0.30                # m/s^2, constant offset per episode
     # Isaac's IMU differentiates velocity, so the reset teleport shows up as an
     # acceleration of hundreds of m/s^2. Those spikes inflated the input normalisation
     # (accel std 19-87 m/s^2) and the policy learned to ignore its accelerometer.
@@ -183,7 +195,7 @@ class DroneHoverEnvCfg(DirectRLEnvCfg):
     gyro_bias_range = 0.01                 # rad/s (gyros drift; this is the slow part)
     gravity_dir_noise_std = 0.01           # attitude estimate (roll/pitch) error...
     gravity_dir_bias_range = 0.03          # ...incl. ~2 deg IMU mounting misalignment
-    thrust_scale_range = (0.90, 1.10)      # per motor: motor/prop/battery spread, mass error
+    thrust_scale_range = (0.85, 1.10)      # per motor: motor/prop spread, mass error, battery sag
     # Spurious short ToF returns (people walking past, multipath, dust): per episode
     # P(reading replaced by a random shorter distance).
     tof_ghost_range = (0.0, 0.03)
@@ -200,10 +212,13 @@ class DroneHoverEnvCfg(DirectRLEnvCfg):
     flow_dropout_range = (0.0, 0.3)        # per-episode P(no valid flow): floor texture/light
     flow_height_range = (0.08, 4.0)        # m; outside this the sensor reports invalid
     flow_cam_pos_b = (0.114, -0.004, 0.011)  # m, Pi camera position from the CAD (nose)
-    flow_rate_hz_range = (13.0, 17.0)      # 15 Hz camera -> Pi flow
+    flow_rate_hz_range = (8.0, 16.0)       # 15 Hz camera -> Pi flow (11-15 Hz measured, 7-10 in some logs)
     flow_latency_s_range = (0.06, 0.12)    # exposure + Pi processing + transport
     flow_max_rate = 2.0                    # rad/s image speed (|v|/h) trackable at 15 fps
-    flow_rot_residual = 0.05               # fraction of body rate left after gyro de-rotation
+    # Fraction of body rate left after de-rotation, drawn per episode. The flow
+    # message's own gyro fields barely track the IMU (flight logs); the node now
+    # de-rotates with the IMU gyro, which still leaves timing mismatch.
+    flow_rot_residual_range = (0.0, 0.3)
 
     # ---- Scenes (re-drawn every episode; see environments/scenes.py) ------------
     # "random" draws from scene_probs; or force one of scenes.SCENARIOS, e.g.
@@ -257,6 +272,12 @@ class DroneHoverEnvCfg(DirectRLEnvCfg):
     spawn_z_range = (0.3, 1.2)
     spawn_lin_vel_range = 0.3
     spawn_ang_vel_range = 0.5
+    # Ground starts: every real policy flight so far was armed in OFFBOARD on the
+    # floor. This share of episodes starts at rest on the ground (motors idle, level,
+    # still); floor contact doesn't count as a crash for the first takeoff_grace_s.
+    ground_start_prob = 0.0
+    ground_spawn_z = 0.06                  # body centre at rest (set per airframe)
+    takeoff_grace_s = 1.5
 
     # ---- Reward weights ------------------------------------------------------
     # Computed in the env from ground-truth state (privileged); the policy itself
@@ -309,6 +330,9 @@ class DroneHoverEnvCfgDD24(DroneHoverEnvCfg):
     prop_visual_paths = ()
     # Five ToFs at their CAD positions (see dd24_params.DD24_TOF_SENSORS).
     tof_sensors = DD24_TOF_SENSORS
+    # Collision box 0.107 m tall, centred on the body origin -> 0.054 m at rest.
+    ground_start_prob = 0.3
+    ground_spawn_z = 0.06
 
     def __post_init__(self):
         super().__post_init__()
@@ -399,10 +423,15 @@ class DroneHoverEnv(DirectRLEnv):
         self._tof_ghost_p = torch.zeros(N, 1, device=self.device)
         self._flow_scale = torch.ones(N, 1, device=self.device)
         self._flow_drop_p = torch.zeros(N, 1, device=self.device)
+        self._flow_rot = torch.zeros(N, 1, device=self.device)
+        self._accel_noise = torch.zeros(N, 3, device=self.device)
         self._flow_cam_r = torch.tensor(self.cfg.flow_cam_pos_b, device=self.device)
         # What the MAVROS node sees: each topic at its own rate and latency.
         self._imu_s = HeldSensor(N, 9, 3, self.device)        # accel, gyro, gravity dir
-        self._tof_s = HeldSensor(N, S, 6, self.device)
+        # Down ToF and the other ToFs are separate topics at different rates.
+        assert self.cfg.tof_sensors[0][0] == "down", "tof_sensors[0] must be the down ToF (own topic rate)"
+        self._tof_s = HeldSensor(N, 1, 6, self.device)
+        self._tof_side_s = HeldSensor(N, S - 1, 6, self.device) if S > 1 else None
         self._flow_s = HeldSensor(N, 3, 8, self.device)
         # Command link to PX4: what PX4 actually flies (delayed / dropped / stalled).
         self._cmd_link = HeldSensor(N, 4, 3, self.device)
@@ -420,6 +449,7 @@ class DroneHoverEnv(DirectRLEnv):
         self._frame_dim = 17 + S
         self._hist = torch.zeros(N, self.cfg.obs_history, self._frame_dim, device=self.device)
         self._hist_fill = torch.ones(N, dtype=torch.bool, device=self.device)
+        self._ground_start = torch.zeros(N, dtype=torch.bool, device=self.device)
         self._half_xy = torch.tensor(
             [self.cfg.arena_size_xy[0] / 2.0, self.cfg.arena_size_xy[1] / 2.0],
             device=self.device,
@@ -520,6 +550,9 @@ class DroneHoverEnv(DirectRLEnv):
             thrust, rates = self.ctbr_setpoint(self._cmd_px4)
             gyro = self.drone.data.root_ang_vel_b + self._gyro_bias \
                 + torch.randn_like(self._gyro_bias) * self.cfg.gyro_noise_std
+            # PX4 holds the rate integrators at zero while its land detector says landed.
+            on_floor = self._local_pos()[:, 2] < self.cfg.ground_spawn_z + 0.03
+            self._px4.integ[on_floor] = 0.0
             frac = self._px4.step(rates, thrust, gyro, self.cfg.sim.dt)
             self.actions = self._px4.u_act          # motor commands, for logging / prop visuals
             self._set_wrench(frac * self.max_motor_thrust * self._thrust_scale)
@@ -610,7 +643,7 @@ class DroneHoverEnv(DirectRLEnv):
         h_meas = tof_meas[:, self._down_idx:self._down_idx + 1]
         ratio = (h_meas / h_true.clamp(min=1e-3)).clamp(0.25, 4.0)
         # imperfect de-rotation: a pitch rate looks like x motion, a roll rate like -y motion
-        rot = self.cfg.flow_rot_residual * h_true * torch.stack([w_b[:, 1], -w_b[:, 0]], dim=-1)
+        rot = self._flow_rot * h_true * torch.stack([w_b[:, 1], -w_b[:, 0]], dim=-1)
         noise = torch.randn_like(v_xy) * (self.cfg.flow_noise_std + self.cfg.flow_noise_per_m * h_true)
         v = v_xy * ratio * self._flow_scale + rot + noise
         lo, hi = self.cfg.flow_height_range
@@ -643,7 +676,7 @@ class DroneHoverEnv(DirectRLEnv):
         else:
             # What the flight controller actually has, with realistic errors.
             accel = (lin_acc + self._accel_bias
-                     + torch.randn_like(self._accel_bias) * self.cfg.accel_noise_std   # incl. gravity, like a real IMU
+                     + torch.randn_like(self._accel_bias) * self._accel_noise   # incl. gravity, like a real IMU
                      ).clamp(-self.cfg.accel_clip, self.cfg.accel_clip)
             gyro = self.imu.data.ang_vel_b + self._gyro_bias \
                 + torch.randn_like(self._gyro_bias) * self.cfg.gyro_noise_std        # body axes
@@ -661,7 +694,10 @@ class DroneHoverEnv(DirectRLEnv):
             # Each topic at its own rate / latency (latest message, like the ROS node).
             dt = self.cfg.sim.dt * self.cfg.decimation
             imu = self._imu_s(torch.cat([accel, gyro, grav], dim=-1), dt)
-            tof_h = self._tof_s(tof_m / mx, dt)
+            tof_n = tof_m / mx
+            tof_h = self._tof_s(tof_n[:, :1], dt)
+            if self._tof_side_s is not None:
+                tof_h = torch.cat([tof_h, self._tof_side_s(tof_n[:, 1:], dt)], dim=-1)
             flow_h = self._flow_s(flow, dt)
             frame = torch.cat([imu, tof_h, prev_cmd, flow_h, self._target[:, 2:3]], dim=-1)
             # For tools/flight_log.py (references only, no copies): what the policy saw.
@@ -729,7 +765,9 @@ class DroneHoverEnv(DirectRLEnv):
     # ------------------------------------------------------------------ dones
     def _get_dones(self):
         pos = self._local_pos()
-        crashed = pos[:, 2] < self.cfg.crash_height
+        grace_steps = int(round(self.cfg.takeoff_grace_s / (self.cfg.sim.dt * self.cfg.decimation)))
+        taking_off = self._ground_start & (self.episode_length_buf < grace_steps)
+        crashed = (pos[:, 2] < self.cfg.crash_height) & ~taking_off
         hit_net = self._dist_to_net(pos) < self.cfg.net_margin
         # projected_gravity_b z is -1 when level, +1 upside down.
         tilt = torch.acos(torch.clamp(-self.drone.data.projected_gravity_b[:, 2], -1.0, 1.0))
@@ -766,6 +804,9 @@ class DroneHoverEnv(DirectRLEnv):
         xy = torch.where(fixed[:, None], (torch.rand(n, 2, device=dev) * 2 - 1) * r, xy_rand)
         z_hi = torch.minimum(torch.full((n,), c.spawn_z_range[1], device=dev), scene["keep_h"] - 0.7)
         z = c.spawn_z_range[0] + torch.rand(n, device=dev) * (z_hi - c.spawn_z_range[0]).clamp(min=0.05)
+        ground = torch.rand(n, device=dev) < c.ground_start_prob
+        z = torch.where(ground, torch.full_like(z, c.ground_spawn_z), z)
+        self._ground_start[env_ids] = ground
         local = torch.cat([xy, z[:, None]], dim=-1)
         th_hi = torch.minimum(torch.full((n,), c.target_height_range[1], device=dev), scene["keep_h"] - 0.8)
         th = c.target_height_range[0] + torch.rand(n, device=dev) * (th_hi - c.target_height_range[0]).clamp(min=0.0)
@@ -778,6 +819,7 @@ class DroneHoverEnv(DirectRLEnv):
         root_state[:, 3:7] = torch.tensor([1.0, 0.0, 0.0, 0.0], device=dev)
         root_state[:, 7:10] = u(-self.cfg.spawn_lin_vel_range, self.cfg.spawn_lin_vel_range, n, 3)
         root_state[:, 10:13] = u(-self.cfg.spawn_ang_vel_range, self.cfg.spawn_ang_vel_range, n, 3)
+        root_state[ground, 7:13] = 0.0          # ground starts sit still
 
         self.drone.write_root_pose_to_sim(root_state[:, 0:7], env_ids)
         self.drone.write_root_velocity_to_sim(root_state[:, 7:13], env_ids)
@@ -794,8 +836,14 @@ class DroneHoverEnv(DirectRLEnv):
                           u(*c.imu_drop_prob_range, n), u(*c.imu_stall_rate_range, n))
         self._tof_s.reset(env_ids, u(*c.tof_rate_hz_range, n), steps(c.tof_latency_s_range),
                           u(*c.sensor_drop_prob_range, n), u(*c.sensor_stall_rate_range, n))
+        if self._tof_side_s is not None:
+            self._tof_side_s.reset(env_ids, u(*c.tof_side_rate_hz_range, n), steps(c.tof_latency_s_range),
+                                   u(*c.sensor_drop_prob_range, n), u(*c.sensor_stall_rate_range, n))
         self._flow_s.reset(env_ids, u(*c.flow_rate_hz_range, n), steps(c.flow_latency_s_range),
-                           u(*c.sensor_drop_prob_range, n), u(*c.sensor_stall_rate_range, n))
+                           u(*c.flow_drop_prob_range, n), u(*c.sensor_stall_rate_range, n))
+        self._flow_rot[env_ids] = u(*c.flow_rot_residual_range, n, 1)
+        self._accel_noise[env_ids] = torch.cat([u(*c.accel_noise_xy_range, n, 2),
+                                                u(*c.accel_noise_z_range, n, 1)], dim=-1)
         # rate 1000 Hz: a setpoint is due every policy step (unless dropped / stalled)
         self._cmd_link.reset(env_ids, torch.full((n,), 1000.0, device=dev), steps(c.cmd_latency_s_range),
                              u(*c.cmd_drop_prob_range, n), u(*c.cmd_stall_rate_range, n))
@@ -803,8 +851,10 @@ class DroneHoverEnv(DirectRLEnv):
         # PX4 model mismatch for this episode; start the motors near hover, and the
         # held command at "hover thrust, zero rates" so the first steps are calm.
         k = u(*c.thrust_curve_k_range, n, 1)
+        u0 = torch.where(ground[:, None], torch.full((n, 1), self._px4.idle, device=dev),
+                         torch.full((n, 1), c.ctbr_thrust_center, device=dev))   # ground: motors at idle
         self._px4.reset(env_ids, u(*c.px4_gain_scale_range, n, 3), u(*c.px4_mix_scale_range, n, 3),
-                        u(*c.motor_tau_range, n, 1), k, torch.full((n, 1), c.ctbr_thrust_center, device=dev))
+                        u(*c.motor_tau_range, n, 1), k, u0)
         self._cmd[env_ids] = 0.0
         self._cmd_prev[env_ids] = 0.0
         self._tof_drop_p[env_ids] = u(*c.tof_net_dropout_range, n, 1)

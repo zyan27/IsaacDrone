@@ -84,24 +84,33 @@ class FlowCfg:
     height_range: tuple = (0.08, 4.0)
     max_rate: float = 2.0             # rad/s image rate the camera can track
     quality_min: int = 1
-    use_gyro_fields: bool = True      # subtract integrated_*gyro (PX4 convention)
+    # How to remove rotation from the flow: "imu" = IMU gyro x integration time (default:
+    # the flow message's own gyro fields barely tracked the IMU in the Dec 2026 logs),
+    # "fields" = integrated_*gyro from the message (PX4 convention), "none".
+    derotate: str = "imu"
     sign_x: float = 1.0               # flip if the bench check shows forward = negative
     sign_y: float = 1.0
     swap_xy: bool = False
 
 
-def flow_velocity(msg: dict, height: float | None, cfg: FlowCfg):
+def flow_velocity(msg: dict, height: float | None, cfg: FlowCfg, gyro_flu=None):
     """mavros_msgs/OpticalFlowRad -> (vx, vy, valid) in body FLU m/s, like the sim input.
 
     MAVLink OPTICAL_FLOW_RAD: +x body motion gives +integrated_y; +y (FRD right)
     motion gives -integrated_x; *_gyro fields are the rotation over the same window.
-    So FLU: vx = rate_y * h, vy = rate_x * h (rate = (flow - gyro) / dt)."""
+    So FLU: vx = rate_y * h, vy = rate_x * h (rate = (flow - gyro) / dt).
+    gyro_flu: latest IMU body rates (FLU, rad/s), used when cfg.derotate == "imu"; RH
+    rotation about FRD x = FLU wx, about FRD y = -FLU wy."""
     dt = msg.get("integration_time_us", 0) * 1e-6
     if height is None or dt <= 0:
         return 0.0, 0.0, 0.0
     fx, fy = msg["integrated_x"], msg["integrated_y"]
-    if cfg.use_gyro_fields:
+    if cfg.derotate == "fields":
         fx, fy = fx - msg["integrated_xgyro"], fy - msg["integrated_ygyro"]
+    elif cfg.derotate == "imu" and gyro_flu is not None:
+        fx, fy = fx - gyro_flu[0] * dt, fy + gyro_flu[1] * dt
+    elif cfg.derotate not in ("none", "imu", "fields"):
+        raise ValueError(f"FlowCfg.derotate must be imu, fields or none, not {cfg.derotate!r}")
     rx, ry = fx / dt, fy / dt
     vx, vy = ry * height, rx * height
     if cfg.swap_xy:
@@ -120,7 +129,7 @@ class SafetyCfg:
     tof_down_neutral_s: float = 0.20
     stop_s: float = 0.50              # any of the above older than this -> stop sending (PX4 failsafe)
     flow_invalid_s: float = 0.30      # flow older than this -> treated as invalid (trained case)
-    tof_other_stale_s: float = 0.50   # side/up ToF older than this -> "no target" (trained case)
+    tof_other_stale_s: float = 0.70   # side/up ToF older than this -> "no target" (they run at 5 Hz, gaps to 450 ms)
     max_tilt_deg: float = 60.0        # tilt beyond this -> stop sending
     max_height_m: float = 2.2         # down ToF above this -> stop sending
     thrust_gain: float = 1.0          # multiply the thrust setpoint (only if the real hover throttle needs it)
@@ -177,7 +186,8 @@ class Core:
     def on_flow(self, t, msg: dict):
         h = self.down_height()
         h = None if h is None or h >= self.tof_max else h
-        self.flow = (t,) + flow_velocity(msg, h, self.flow_cfg)
+        gyro = None if self.imu is None else self.imu[2]
+        self.flow = (t,) + flow_velocity(msg, h, self.flow_cfg, gyro)
 
     # ---- one 50 Hz tick
     def neutral(self):

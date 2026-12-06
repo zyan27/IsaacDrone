@@ -34,6 +34,10 @@ parser.add_argument("--lr_schedule", choices=["adaptive", "linear", "constant"],
                     help="adaptive: adjust every minibatch to keep the policy step near --desired_kl "
                          "(as rsl_rl / Isaac Lab do); linear: decay to 5%% of --lr by the last iter")
 parser.add_argument("--desired_kl", type=float, default=0.01)
+parser.add_argument("--max_log_std", type=float, default=-0.5,
+                    help="Upper limit on the exploration noise (log std of the [0,1] action; -0.5 = "
+                         "std 0.6). Actions are clipped to [0,1], so unbounded noise costs PPO nothing "
+                         "and grew to +2.4 (std 11) in the Dec 2026 runs, degrading later checkpoints.")
 parser.add_argument("--init_log_std", type=float, default=-1.6,
                     help="Initial exploration noise (log std of the [0,1] action). -1.6 = std 0.2 "
                          "(about +-0.4 in a: +-1 rad/s rate noise). Much smaller makes the KL "
@@ -202,7 +206,7 @@ def main():
             actor_norm.load_dict(ck["obs_norm"])
             critic_norm.load_dict(ck["critic_norm"])
         with torch.no_grad():
-            log_std.copy_(ck["log_std"].to(device))
+            log_std.copy_(ck["log_std"].to(device).clamp(max=args.max_log_std))
         optimizer.load_state_dict(ck["optimizer"])
         start_it = ck["iter"] + 1
         best_reward = ck["best_reward"]
@@ -218,7 +222,7 @@ def main():
         actor_norm.load_dict(ck["obs_norm"])
         critic_norm.load_dict(ck["critic_norm"])
         with torch.no_grad():
-            log_std.copy_(ck["log_std"].to(device))
+            log_std.copy_(ck["log_std"].to(device).clamp(max=args.max_log_std))
         print(f"Fine-tuning from {args.init_from} (its iter {ck.get('iter')}, best reward "
               f"{ck.get('best_reward')}); log_std {log_std.data.tolist()}")
 
@@ -389,6 +393,8 @@ def main():
                     1.0,
                 )
                 optimizer.step()
+                with torch.no_grad():
+                    log_std.clamp_(max=args.max_log_std)
 
             # Adapt the learning rate ONCE per epoch from this epoch's mean KL (per
             # minibatch compounded x1.5^20 per iteration and ran away in smoke test 2).
