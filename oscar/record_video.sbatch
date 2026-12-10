@@ -4,9 +4,11 @@
 #   sbatch oscar/record_video.sbatch                                  # seed 0 of dd24_hover_1115
 #   CKPT=runs/dd24_hover_1115_s1/best.pt sbatch oscar/record_video.sbatch
 #   VIEWS="chase" SECONDS_LONG=40 sbatch oscar/record_video.sbatch
+#   VIEWS="fleet" EXTRA_ARGS="--width 1920 --height 1080" sbatch oscar/record_video.sbatch
 #
 # Makes, next to the checkpoint in videos/:
 #   arena.mp4, chase.mp4, top.mp4   normal conditions
+#   fleet.mp4                       16 drones at once (only if VIEWS includes fleet)
 #   arena_net70.mp4                 ToFs miss the net 70% of the time (worst case)
 #SBATCH --job-name=hover_video
 #SBATCH --partition=gpu
@@ -33,7 +35,7 @@ isaac_exec "/isaac-sim/python.sh -c 'import imageio, imageio_ffmpeg' 2>/dev/null
 rec() {   # rec <view> [extra args...]
     local view="$1"; shift
     ISAAC_TIMEOUT=15m isaac_exec "cd '$REPO_DIR' && '$ISAACLAB_DIR/isaaclab.sh' -p record_video.py \
-        --headless --enable_cameras --checkpoint $CKPT --view $view --seconds $SECONDS_LONG $*" \
+        --headless --enable_cameras --checkpoint $CKPT --view $view --seconds $SECONDS_LONG ${EXTRA_ARGS:-} $*" \
         || echo "WARNING: recording '$view $*' failed or timed out"
 }
 

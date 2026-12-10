@@ -7,6 +7,8 @@ Views:
   arena  fixed camera looking into the net enclosure of env 0 (shows drift + net)
   chase  camera that follows drone 0 (shows attitude / wobble up close)
   top    straight down onto the arena (shows horizontal drift most clearly)
+  fleet  wide shot over a grid of drones flying at once, like training
+         (16 drones unless --num_envs is given; try --width 1920 --height 1080)
 
 The net is drawn as a grid of thin strands and the hover target as a red dot;
 both are visual only. Episodes that end (crash / net) restart, as in training.
@@ -20,9 +22,10 @@ from isaaclab.app import AppLauncher
 parser = argparse.ArgumentParser()
 parser.add_argument("--checkpoint", required=True)
 parser.add_argument("--airframe", choices=["crazyflie", "dd24"], default=None)
-parser.add_argument("--view", choices=["arena", "chase", "top"], default="arena")
+parser.add_argument("--view", choices=["arena", "chase", "top", "fleet"], default="arena")
 parser.add_argument("--seconds", type=float, default=20.0)
-parser.add_argument("--num_envs", type=int, default=1, help="Drones simulated (only env 0 is filmed)")
+parser.add_argument("--num_envs", type=int, default=None,
+                    help="Drones simulated (default 1; 16 for --view fleet). Other views film env 0 only")
 parser.add_argument("--scenario", default="fixed_net",
                     choices=["fixed_net", "random", "net_only", "net_in_room", "room", "open"],
                     help="The drawn net matches only fixed_net; other scenes aren't drawn (yet)")
@@ -58,6 +61,8 @@ def main():
     ck = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     airframe = args.airframe or ck.get("airframe", "crazyflie")
     cfg = DroneHoverEnvCfgDD24() if airframe == "dd24" else DroneHoverEnvCfg()
+    if args.num_envs is None:
+        args.num_envs = 16 if args.view == "fleet" else 1
     cfg.scene.num_envs = args.num_envs
     cfg.seed = args.seed
     cfg.obs_mode = ck.get("obs_mode", "privileged")
@@ -70,7 +75,15 @@ def main():
     cfg.show_net = args.scenario == "fixed_net"
     # Space the arenas out so neighbouring nets don't overlap in the shot.
     cfg.scene.env_spacing = max(cfg.arena_size_xy) + 1.5
-    cfg.viewer = ViewerCfg(env_index=0, resolution=(args.width, args.height), **VIEWS[args.view])
+    if args.view == "fleet":
+        # Isaac Lab lays envs out in a square grid centred on the world origin.
+        import math
+        span = (math.ceil(math.sqrt(args.num_envs)) - 1) * cfg.scene.env_spacing
+        d = 0.75 * span + 4.0
+        view = dict(origin_type="world", eye=(d, -d, 0.55 * span + 3.0), lookat=(0.0, 0.0, 0.6))
+    else:
+        view = VIEWS[args.view]
+    cfg.viewer = ViewerCfg(env_index=0, resolution=(args.width, args.height), **view)
     cfg.__post_init__()
     if ck.get("obs_dim") != cfg.observation_space:
         raise SystemExit(f"Checkpoint expects {ck.get('obs_dim')} inputs, environment gives "
